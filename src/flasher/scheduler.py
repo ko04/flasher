@@ -5,6 +5,7 @@ import time
 from collections import Counter, deque
 
 from .optimizer import Control, Model, SMBControl
+from .pipeline import Pipeline
 from .scanner import M
 from .transports import rsync, smb, tar_ssh
 
@@ -38,8 +39,6 @@ class Queue:
             group = []
             size = 0
             cap = 512 if kind == "small" and self.trials else int(2000 * self.scale)
-            if "smb" in self.models:
-                cap = 32 if kind == "dirs" else 1
             while queue and len(group) < cap:
                 n = max(0, queue[0].size)
                 if group and size + n > 32 * M * self.scale:
@@ -50,9 +49,6 @@ class Queue:
         if self.large and "large" not in self.heads:
             _, _, e = heapq.heappop(self.large)
             self.heads["large"] = ([e], e.size)
-        if "smb" in self.models and "dirs" in self.heads:
-            group, size = self.heads.pop("dirs")
-            return "dirs", "smb", group, size
         choices = []
         for kind, (group, size) in self.heads.items():
             if kind == "large" and reserve and "small" in self.heads:
@@ -93,11 +89,17 @@ async def schedule(
     monitor,
     fixed=False,
     resume=False,
+    done=None,
+    sha=False,
 ):
-    queue = Queue(entries, methods, net)
     is_smb = "smb" in methods
     if is_smb:
-        count = max(1, len(queue.small) + len(queue.medium) + len(queue.large))
+        queue = Pipeline(entries, done or set(), sha)
+        count = max(1, len(entries))
+        model = Model(net, "smb")
+        last_write = 0.0
+        first_file = first_check = None
+        stage_peaks = Counter()
         soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
         budget = count if soft == resource.RLIM_INFINITY else max(1, (soft - 32) // 2)
         ctrl = SMBControl(min(count, limit or count, budget), fixed)
@@ -107,6 +109,7 @@ async def schedule(
             ctrl.change(capacity)
             ctrl.best = capacity
     else:
+        queue = Queue(entries, methods, net)
         ctrl = Control(limit, net.get("bytes_per_second"))
     if fixed and not is_smb:
         ctrl.jobs = ctrl.best = limit
@@ -117,7 +120,7 @@ async def schedule(
     window = time.monotonic()
     transferred = 0
     peak_active = completed = retries = 0
-    remaining = sum(e.size >= 0 for e in entries)
+    remaining = len(entries)
     pending_marks = []
     last_flush = last_refresh = last_failure = 0
 
@@ -131,11 +134,23 @@ async def schedule(
 
     async def worker(kind, method, group, size):
         nonlocal retries, last_failure
+        entry = group[0]
+        checking = is_smb and (kind in ("list", "hash") or entry.path in queue.done)
         send = {"tar": tar_ssh.send, "rsync": rsync.send, "smb": smb.send}[method]
         for attempt in range(3):
             start = time.monotonic()
             try:
-                await send(remote, root, group, resume or attempt)
+                if checking:
+                    await smb.execute(
+                        remote,
+                        remote.check,
+                        kind,
+                        entry,
+                        queue.children.get(entry.path, {}),
+                        entry.path in queue.done,
+                    )
+                else:
+                    await send(remote, root, group, resume or attempt)
                 break
             except (RuntimeError, TimeoutError, OSError):
                 retries += 1
@@ -147,7 +162,12 @@ async def schedule(
                     raise
                 await asyncio.sleep(2**attempt)
         elapsed = time.monotonic() - start
-        queue.models[method].observe(size, len(group), elapsed)
+        if checking:
+            return 0
+        if is_smb:
+            model.observe(size, len(group), elapsed)
+        else:
+            queue.models[method].observe(size, len(group), elapsed)
         if kind == "small" and not fixed and not is_smb:
             if elapsed > 3:
                 queue.scale = max(0.125, queue.scale / 2)
@@ -172,16 +192,22 @@ async def schedule(
                 transferred = completed = 0
             slots = min(ctrl.jobs, capacity) if is_smb else ctrl.jobs
             while queue and len(active) < slots:
-                if is_smb and kinds["dirs"]:
-                    break
-                reserve = slots > 1 and kinds["large"] >= slots - 1
-                batch = queue.pop(reserve)
+                if is_smb:
+                    kind, entry = queue.pop()
+                    batch = (kind, "smb", [entry], entry.size if kind == "file" else 0)
+                    stage_peaks[kind] = max(stage_peaks[kind], kinds[kind] + 1)
+                    if kind == "file" and first_file is None:
+                        first_file = time.monotonic() - monitor.start
+                    if kind in ("list", "hash") and first_check is None:
+                        first_check = time.monotonic() - monitor.start
+                else:
+                    reserve = slots > 1 and kinds["large"] >= slots - 1
+                    batch = queue.pop(reserve)
                 task = asyncio.create_task(worker(*batch))
-                active[task] = batch[0]
+                active[task] = (batch[0], batch[2][0])
                 kinds[batch[0]] += 1
                 task.add_done_callback(finished.put_nowait)
-            if not kinds["dirs"]:
-                peak_active = max(peak_active, len(active))
+            peak_active = max(peak_active, len(active))
             if time.monotonic() - last_refresh >= 0.15:
                 monitor.refresh(len(active))
                 last_refresh = time.monotonic()
@@ -192,13 +218,16 @@ async def schedule(
                 continue
             while True:
                 transferred += job.result()
-                kind = active.pop(job)
+                kind, entry = active.pop(job)
                 kinds[kind] -= 1
-                if kind != "dirs":
-                    remaining -= 1
+                if is_smb:
+                    queue.finish(kind, entry)
+                    monitor.stages = queue.counts
+                    if kind in ("file", "dirs"):
+                        remaining -= 1
+                        if entry.path not in queue.done:
+                            last_write = time.monotonic() - monitor.start
                     completed += 1
-                elif is_smb:
-                    window = time.monotonic()
                 if finished.empty():
                     break
                 job = finished.get_nowait()
@@ -230,6 +259,8 @@ async def schedule(
         if expanding:
             await asyncio.gather(expanding, return_exceptions=True)
         flush()
+    if is_smb:
+        queue.check_complete()
     return {
         "best_jobs": ctrl.best,
         "peak_in_flight": peak_active,
@@ -237,6 +268,11 @@ async def schedule(
         **(
             {
                 "job_limit": limit,
+                "stages": dict(queue.counts),
+                "stage_peaks": dict(stage_peaks),
+                "first_file_seconds": first_file,
+                "first_check_seconds": first_check,
+                "last_write_seconds": last_write,
                 "worker_capacity": min(ctrl.limit, capacity),
                 "peak_workers": remote.peak_workers,
                 "job_history": ctrl.history,
@@ -244,5 +280,7 @@ async def schedule(
             if is_smb
             else {}
         ),
-        "models": {m: vars(v) for m, v in queue.models.items()},
+        "models": {"smb": vars(model)}
+        if is_smb
+        else {m: vars(v) for m, v in queue.models.items()},
     }

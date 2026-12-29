@@ -43,7 +43,8 @@ class SMBTests(unittest.IsolatedAsyncioTestCase):
             patch("smbclient.lstat", return_value=junction),
             self.assertRaisesRegex(ValueError, "reparse point"),
         ):
-            await remote.check_resume([directory], {"sub"})
+            remote.slots.put(remote.kw)
+            remote.check("dirs", directory, {}, True)
 
     async def test_offline(self):
         with tempfile.TemporaryDirectory() as td:
@@ -172,6 +173,7 @@ class FileWindowTests(unittest.IsolatedAsyncioTestCase):
         remote = Mock()
         remote.configure_workers = AsyncMock(return_value=512)
         store = Mock()
+        monitor = Mock(start=0.0)
         running = peak = 0
 
         async def send(remote, root, group, retry):
@@ -184,10 +186,11 @@ class FileWindowTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch("flasher.scheduler.smb.send", send),
+            patch("flasher.scheduler.smb.execute", AsyncMock()),
             patch("flasher.scheduler.resource.getrlimit", return_value=(4096, 4096)),
         ):
             report = await schedule(
-                remote, None, files, {"smb"}, {}, 512, store, Mock(), fixed=True
+                remote, None, files, {"smb"}, {}, 512, store, monitor, fixed=True
             )
         self.assertEqual(peak, 512)
         self.assertEqual(report["peak_in_flight"], 512)

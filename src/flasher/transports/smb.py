@@ -13,6 +13,7 @@ import time
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from queue import SimpleQueue
 from threading import Lock
 from urllib.parse import unquote, urlsplit
@@ -229,26 +230,38 @@ class SMB:
     def local_to_remote(self, name):
         return ntpath.join(self.stage, *name.split("/"))
 
-    async def check_resume(self, entries, done):
-        # Validate parent directories in order before retrying any file writes.
-        def check():
-            for entry in entries:
-                if entry.size < 0 and entry.path in done:
-                    plain_dir(self.local_to_remote(entry.path), self.kw)
-
-        await asyncio.to_thread(check)
-
-    def copy(self, root, group, retry):
+    @contextmanager
+    def channel(self):
         kw = self.slots.get()
         try:
             with self.count_lock:
                 self.running += 1
                 self.peak_workers = max(self.peak_workers, self.running)
-            self.copy_on_channel(root, group, retry, kw)
+            yield kw
         finally:
             with self.count_lock:
                 self.running -= 1
             self.slots.put(kw)
+
+    def copy(self, root, group, retry):
+        with self.channel() as kw:
+            self.copy_on_channel(root, group, retry, kw)
+
+    def check(self, kind, entry, expected, resumed):
+        with self.channel() as kw:
+            path = self.local_to_remote(entry.path) if entry.path else self.stage
+            if kind == "dirs":
+                plain_dir(path, kw)
+            elif kind == "list":
+                self.check_listing(path, expected, kw)
+            elif kind == "hash":
+                if resumed:
+                    st = smbclient.lstat(path, **kw)
+                    if not stat.S_ISREG(st.st_mode) or st.st_file_attributes & 0x400:
+                        raise ValueError("Unexpected object in SMB staging area")
+                self.check_hash(path, entry, kw)
+            else:
+                raise ValueError("Unknown verification operation")
 
     def copy_on_channel(self, root, group, retry, kw):
         for e in group:
@@ -286,76 +299,46 @@ class SMB:
     async def publish(self):
         await asyncio.to_thread(smbclient.rename, self.stage, self.path, **self.kw)
 
-    async def verify(self, entries, sha=False):
-        def check():
-            pending = {e.path: e for e in entries}
-            stack = [("", self.stage)]
-            while stack:
-                prefix, folder = stack.pop()
-                with smbclient.scandir(folder, **self.kw) as it:
-                    for obj in it:
-                        name = prefix + component(obj.name)
-                        e = pending.pop(name, None)
-                        if (
-                            e is None
-                            or obj.smb_info.file_attributes & 0x400
-                            or obj.is_symlink()
-                        ):
-                            raise RuntimeError(f"Unexpected SMB entry: {name!r}")
-                        path = self.local_to_remote(name)
-                        if e.size < 0 and obj.is_dir(follow_symlinks=False):
-                            stack.append((name + "/", path))
-                        elif (
-                            e.size >= 0
-                            and obj.is_file(follow_symlinks=False)
-                            and obj.smb_info.end_of_file == e.size
-                        ):
-                            continue
-                        else:
-                            raise RuntimeError(f"SMB verification failed: {name!r}")
-            if pending:
-                raise RuntimeError(f"Missing: {next(iter(pending))!r}")
+    @staticmethod
+    def check_listing(path, expected, kw):
+        pending = expected.copy()
+        with smbclient.scandir(path, **kw) as it:
+            for obj in it:
+                name = component(obj.name)
+                entry = pending.pop(name, None)
+                if (
+                    entry is None
+                    or obj.smb_info.file_attributes & 0x400
+                    or obj.is_symlink()
+                ):
+                    raise ValueError(f"Unexpected SMB entry: {name!r}")
+                if entry.size < 0 and obj.is_dir(follow_symlinks=False):
+                    continue
+                if (
+                    entry.size >= 0
+                    and obj.is_file(follow_symlinks=False)
+                    and obj.smb_info.end_of_file == entry.size
+                ):
+                    continue
+                raise ValueError(f"SMB verification failed: {entry.path!r}")
+        if pending:
+            raise ValueError(f"Missing: {next(iter(pending.values())).path!r}")
 
-        await asyncio.to_thread(check)
-        if sha:
-            # Keep reads bounded even when the upload window is very large.
-            files = iter(e for e in entries if e.size >= 0)
-
-            def digest(entry):
-                if 0 < entry.size <= 65536:
-                    raw = SMBFileIO(
-                        self.local_to_remote(entry.path), mode="rb", **self.kw
-                    )
-                    txn = SMBFileTransaction(raw)
-                    txn += raw.fd.read(0, entry.size, send=False)
-                    txn.commit()
-                    if hashlib.sha256(txn.results[0]).hexdigest() != entry.digest:
-                        raise RuntimeError(f"SHA-256 mismatch: {entry.path!r}")
-                    return
-                h = hashlib.sha256()
-                with smbclient.open_file(
-                    self.local_to_remote(entry.path), "rb", buffering=65536, **self.kw
-                ) as f:
-                    while block := f.read(65536):
-                        h.update(block)
-                if h.hexdigest() != entry.digest:
-                    raise RuntimeError(f"SHA-256 mismatch: {entry.path!r}")
-
-            async def reader():
-                for entry in files:
-                    await asyncio.get_running_loop().run_in_executor(
-                        self.pool, digest, entry
-                    )
-
-            tasks = [
-                asyncio.create_task(reader()) for _ in range(min(32, self.capacity))
-            ]
-            try:
-                await asyncio.gather(*tasks)
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+    @staticmethod
+    def check_hash(path, entry, kw):
+        h = hashlib.sha256()
+        if 0 < entry.size <= 65536:
+            raw = SMBFileIO(path, mode="rb", **kw)
+            txn = SMBFileTransaction(raw)
+            txn += raw.fd.read(0, entry.size, send=False)
+            txn.commit()
+            h.update(txn.results[0])
+        else:
+            with smbclient.open_file(path, "rb", buffering=65536, **kw) as f:
+                while block := f.read(65536):
+                    h.update(block)
+        if h.hexdigest() != entry.digest:
+            raise ValueError(f"SHA-256 mismatch: {entry.path!r}")
 
     async def probe(self, budget=32, staged=False):
         def measure():
@@ -388,9 +371,11 @@ class SMB:
 
 
 async def send(remote, root, entries, retry=False):
-    job = asyncio.get_running_loop().run_in_executor(
-        remote.pool, remote.copy, root, entries, retry
-    )
+    return await execute(remote, remote.copy, root, entries, retry)
+
+
+async def execute(remote, func, *args):
+    job = asyncio.get_running_loop().run_in_executor(remote.pool, func, *args)
     try:
         await asyncio.shield(job)
     except asyncio.CancelledError:

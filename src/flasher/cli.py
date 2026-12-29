@@ -79,14 +79,15 @@ async def upload(opts, quiet, task=None, mode=None):
         if resume and entries != saved:
             raise ValueError("Source changed since checkpoint")
         if opts.get("dry_run"):
-            queue = Queue(
-                entries,
-                methods_for(opts["strategy"], {"smb"} if is_smb else {"tar", "rsync"}),
-                {},
-            )
             batches = Counter()
-            while queue:
-                batches[queue.pop()[1]] += 1
+            if is_smb:
+                batches["smb"] = len(entries)
+            else:
+                queue = Queue(
+                    entries, methods_for(opts["strategy"], {"tar", "rsync"}), {}
+                )
+                while queue:
+                    batches[queue.pop()[1]] += 1
             return dict(
                 **info,
                 estimated_batches=batches,
@@ -122,8 +123,6 @@ async def upload(opts, quiet, task=None, mode=None):
                 )
             store.start()
             done = store.done()
-            if resume and is_smb:
-                await remote.check_resume(entries, done)
             pending = [e for e in entries if e.path not in done]
             monitor = Monitor(opts, entries, done, net, quiet)
             with monitor.live or nullcontext():
@@ -139,7 +138,7 @@ async def upload(opts, quiet, task=None, mode=None):
                     stats = await schedule(
                         remote,
                         root,
-                        pending,
+                        entries if is_smb else pending,
                         methods,
                         net,
                         opts["jobs"],
@@ -147,10 +146,16 @@ async def upload(opts, quiet, task=None, mode=None):
                         monitor,
                         mode in ("fixed-rsync", "fixed-smb", "single-smb"),
                         resume,
+                        done=done,
+                        sha=opts["sha256"],
                     )
                 monitor.refresh(0)
             transfer_seconds = time.monotonic() - monitor.start
-            await remote.verify(entries, opts["sha256"])
+            if is_smb:
+                stats["pipeline_seconds"] = transfer_seconds
+                transfer_seconds = stats["last_write_seconds"]
+            else:
+                await remote.verify(entries, opts["sha256"])
             if (entries, skipped) != await asyncio.to_thread(
                 scan, root, opts["sha256"]
             ):
@@ -281,7 +286,7 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.8.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.9.0")
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("upload", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
