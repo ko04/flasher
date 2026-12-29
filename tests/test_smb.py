@@ -58,7 +58,13 @@ class SMBTests(unittest.IsolatedAsyncioTestCase):
             }
             with patch.object(SMB, "__aenter__", side_effect=AssertionError):
                 result = await upload(opts, True)
-            self.assertEqual(result["estimated_batches"], {"smb": 3})
+            self.assertEqual(result["estimated_batches"], {"smb": 70})
+            self.assertEqual(result["job_limit"], 512)
+            opts["fixed_jobs"] = 513
+            with self.assertRaises(ValueError):
+                await upload(opts, True)
+            opts["fixed_jobs"] = 32
+            self.assertTrue((await upload(opts, True))["fixed"])
             opts["strategy"] = "tar"
             with self.assertRaises(ValueError):
                 await upload(opts, True)
@@ -105,3 +111,60 @@ class SMBTests(unittest.IsolatedAsyncioTestCase):
                 await upload(opts, True)
             results = await benchmark({**opts, "dest": parent, "runs": 1})
             self.assertEqual(set(results), {"single-smb", "fixed-smb", "adaptive"})
+
+
+class FileWindowTests(unittest.IsolatedAsyncioTestCase):
+    def test_grow_and_backoff(self):
+        from flasher.optimizer import SMBControl
+
+        control = SMBControl(512)
+        for rate in (100, 190, 310, 420, 650, 900):
+            control.sample(rate)
+        self.assertEqual(control.history, [16, 32, 64, 128, 256, 512])
+        control.sample(200)
+        self.assertEqual(control.jobs, 256)
+        control.fail()
+        self.assertEqual(control.jobs, 128)
+        for invalid in (0, 513):
+            with self.assertRaises(ValueError):
+                SMBControl(invalid)
+
+    def test_credit_budget(self):
+        from unittest.mock import Mock
+
+        session = Mock()
+        session.connection.sequence_window = {"low": 100, "high": 612}
+        remote = SMB("smb://nas/share/out")
+        self.assertEqual(remote.negotiate(session, 512), 128)
+        session.connection.sequence_window["high"] = 164
+        session.connection.echo.return_value = 1
+        self.assertEqual(remote.negotiate(session, 512), 16)
+
+    async def test_real_file_slots(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from flasher.scheduler import schedule
+
+        files = [Entry(str(i), 4096, 0, 0) for i in range(525)]
+        remote = Mock()
+        remote.configure_workers = AsyncMock(return_value=512)
+        store = Mock()
+        running = peak = 0
+
+        async def send(remote, root, group, retry):
+            nonlocal running, peak
+            self.assertEqual(len(group), 1)
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0)
+            running -= 1
+
+        with patch("flasher.scheduler.smb.send", send):
+            report = await schedule(
+                remote, None, files, {"smb"}, {}, 512, store, Mock(), fixed=True
+            )
+        self.assertEqual(peak, 512)
+        self.assertEqual(report["peak_in_flight"], 512)
+        self.assertEqual(report["best_jobs"], 512)
+        self.assertEqual(sum(len(c.args[0]) for c in store.mark.call_args_list), 525)

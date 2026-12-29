@@ -51,3 +51,51 @@ class Control:
             not self.ceiling or self.avg < 0.92 * self.ceiling
         ) and self.avg > prev * 1.05:
             self.jobs = min(self.limit, self.jobs + 1)
+
+
+class SMBControl:
+    """Rapidly grow the file window, then probe around the fastest observed size."""
+
+    def __init__(self, limit, fixed=False):
+        if not 1 <= limit <= 512:
+            raise ValueError("SMB jobs must be between 1 and 512")
+        self.limit = limit
+        self.fixed = fixed
+        self.jobs = limit if fixed else min(16, limit)
+        self.best = self.jobs
+        self.peak = 0
+        self.cooldown = 0
+        self.history = [self.jobs]
+
+    def change(self, jobs):
+        self.jobs = max(1, min(self.limit, jobs))
+        if self.jobs != self.history[-1]:
+            self.history.append(self.jobs)
+
+    def fail(self):
+        if not self.fixed:
+            self.change(self.jobs // 2)
+            self.peak = 0
+            self.best = self.jobs
+            self.cooldown = 2
+
+    def sample(self, rate):
+        if self.fixed:
+            return
+        previous = self.peak
+        if rate > self.peak:
+            self.peak = rate
+            self.best = self.jobs
+        if self.cooldown:
+            self.cooldown -= 1
+            return
+        if not previous or rate >= previous * 1.04:
+            self.change(self.jobs * 2)
+        elif rate < previous * 0.85:
+            self.change(self.best if self.best < self.jobs else self.jobs // 2)
+            self.peak = 0
+            self.cooldown = 2
+        else:
+            self.change(self.best)
+            self.cooldown = 1
+            self.peak *= 0.9

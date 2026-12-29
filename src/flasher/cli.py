@@ -52,7 +52,15 @@ async def upload(opts, quiet, task=None, mode=None):
         root = Path(opts["source"]).resolve(strict=True)
         opts["source"] = str(root)
         is_smb = opts["dest"].startswith("smb://")
+        opts["jobs"] = opts.get("jobs") or (512 if is_smb else 8)
+        if opts.get("fixed_jobs"):
+            if not is_smb:
+                raise ValueError("--fixed-jobs requires an SMB destination")
+            opts["jobs"] = opts["fixed_jobs"]
+            mode = "fixed-smb"
         if is_smb:
+            if not 1 <= opts["jobs"] <= 512:
+                raise ValueError("SMB jobs must be between 1 and 512")
             if smb.parse(opts["dest"])[3] < 2:
                 raise ValueError("Specify a new directory beneath the SMB share")
             methods_for(opts["strategy"], {"smb"})
@@ -79,7 +87,13 @@ async def upload(opts, quiet, task=None, mode=None):
             batches = Counter()
             while queue:
                 batches[queue.pop()[1]] += 1
-            return dict(**info, estimated_batches=batches, offline=True)
+            return dict(
+                **info,
+                estimated_batches=batches,
+                offline=True,
+                job_limit=opts["jobs"],
+                fixed=mode == "fixed-smb",
+            )
         async with (smb.SMB if is_smb else Remote)(opts["dest"]) as remote:
             methods = methods_for(opts["strategy"], remote.methods)
             if (
@@ -242,6 +256,9 @@ async def dispatch(opts):
     if command == "resume":
         return await upload({}, quiet, opts["task"])
     if command == "benchmark":
+        opts["jobs"] = opts["jobs"] or (512 if opts["dest"].startswith("smb://") else 8)
+        if opts["dest"].startswith("smb://") and opts["jobs"] > 512:
+            raise ValueError("SMB jobs must be between 1 and 512")
         return await benchmark(opts)
     mode = opts.pop("_bench")
     result = await upload(opts, quiet, mode=mode)
@@ -260,13 +277,24 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.6.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.7.0")
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("upload", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
         if name in ("upload", "benchmark"):
             p.add_argument("source")
-            p.add_argument("--jobs", type=positive, default=8)
+            concurrency = p.add_mutually_exclusive_group()
+            if name == "upload":
+                concurrency.add_argument(
+                    "--fixed-jobs",
+                    type=positive,
+                    help="use fixed SMB file concurrency (1-512)",
+                )
+            concurrency.add_argument(
+                "--jobs",
+                type=positive,
+                help="maximum concurrent files (SMB default 512, SSH default 8)",
+            )
             p.add_argument("--sha256", action="store_true")
         p.add_argument(
             "task" if name == "resume" else "dest",

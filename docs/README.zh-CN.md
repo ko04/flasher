@@ -1,6 +1,6 @@
 # Flasher 使用说明
 
-从 macOS 向可信的 SMB 共享或 SSH 服务器首次上传整个目录。小文件通过 tar 流式解包，大文件优先使用 rsync。两端至少需要一种共同可用的传输工具。当前版本为 0.6 预览版，尚未验证真实 NAS 性能。
+从 macOS 向可信的 SMB 共享或 SSH 服务器首次上传整个目录。小文件通过 tar 流式解包，大文件优先使用 rsync。两端至少需要一种共同可用的传输工具。当前版本为 0.7 预览版，已在真实 NAS 上测试小文件传输。
 
 ## 通过 SMB 直连 NAS
 
@@ -12,7 +12,7 @@ source .venv/bin/activate
 python -m pip install .
 flasher upload ./photos "smb://nas/share/photos" --dry-run
 flasher probe "smb://nas/share"
-flasher upload ./photos "smb://nas/share/photos" --jobs 8 --sha256
+flasher upload ./photos "smb://nas/share/photos" --jobs 512 --sha256
 flasher resume 任务ID
 ```
 
@@ -20,7 +20,9 @@ flasher resume 任务ID
 
 - 运行时在终端输入 SMB 用户名和密码。请勿将密码写入 URL。非交互环境可通过密钥管理器注入 FLASHER_SMB_USER 和 FLASHER_SMB_PASSWORD。任务数据库不记录密码，恢复时需使用相同账号。
 - probe 在指定目录创建随机临时文件，写入最多 32 MiB 后删除，测得的速度包含缓存和存储影响。请确保账号可列目录、创建、写入、设置修改时间、重命名和删除临时文件。
-- 先按层级创建目录，再以每批最多 32 个文件起步动态调整。SMB 不执行远端解包。默认校验目录、文件名和大小，--sha256 会通过网络读回文件内容。
+- 先按层级创建目录，再按文件并行。默认最高 512 路，从最多 16 路开始，速度提升时翻倍，降速或报错时回退。最多使用 4 条独立签名连接，按服务器授予的请求额度限制工作线程。校验最多使用 16 路。
+- --jobs 512 设置动态上限，--fixed-jobs 512 请求固定并发，两者只能选一个。实际并发取决于文件数和设备资源。固定高并发可能影响 NAS 上其他业务。--json 中 job_history 表示目标变化，peak_in_flight 表示已派发任务峰值，peak_workers 表示实际执行峰值。
+- SMB 不执行远端解包。默认校验目录、文件名和大小，--sha256 会通过网络读回文件内容。
 - 使用 --dry-run 提前检查不兼容字符、尾随空格或句点、大小写及 Unicode 归一化冲突。含 # 或 % 的地址分别用 %23 和 %25 表示。
 - 中断后保留已完成批次和暂存目录。未完成批次会重新传输。上传及恢复期间请勿修改源目录和暂存区。
 
