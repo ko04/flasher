@@ -1,0 +1,48 @@
+import sys
+import time
+from collections import Counter
+
+from rich.console import Console
+from rich.live import Live
+from rich.text import Text
+
+
+class Monitor:
+    def __init__(self, opts, entries, done, net, quiet):
+        self.opts = opts
+        self.total = sum(max(e.size, 0) for e in entries)
+        self.count = sum(e.size >= 0 for e in entries)
+        self.base = sum(max(e.size, 0) for e in entries if e.path in done)
+        self.previous = sum(e.size >= 0 and e.path in done for e in entries)
+        self.n = self.size = 0
+        self.batches = Counter()
+        self.kinds = Counter()
+        self.start = time.monotonic()
+        self.cap = net.get("bytes_per_second", 0)
+        self.live = (
+            Live(console=Console(stderr=True), auto_refresh=False)
+            if not quiet and sys.stderr.isatty()
+            else None
+        )
+
+    def record(self, group, size, method):
+        self.size += size
+        self.n += sum(e.size >= 0 for e in group)
+        self.kinds.update(e.kind for e in group)
+        self.batches[method] += 1
+
+    def refresh(self, jobs):
+        if not self.live:
+            return
+        elapsed = max(0.001, time.monotonic() - self.start)
+        rate = self.size / elapsed
+        progress = (self.previous + self.n) / max(1, self.count)
+        used = self.size + self.base
+        pct = f"{rate / self.cap:.1%}" if self.cap else "—"
+        eta = f"{(self.total - used) / rate:.0f}s" if rate else "—"
+        self.live.update(
+            Text(
+                f"Flasher  {self.opts['source']} → {self.opts['dest']}\n{self.opts['strategy']}   workers {jobs}/{self.opts['jobs']}   network {self.cap / 1e6:.1f} MB/s\n{'━' * int(progress * 30)}{'·' * (30 - int(progress * 30))} {progress:.1%} files {self.previous + self.n}/{self.count}\n{used / 1e6:.1f}/{self.total / 1e6:.1f} MB   {rate / 1e6:.1f} MB/s   {self.n / elapsed:.0f} files/s   {pct}   ETA {eta}\n{dict(self.kinds)}"
+            ),
+            refresh=True,
+        )
