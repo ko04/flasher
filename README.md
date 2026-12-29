@@ -2,11 +2,11 @@
 
 [中文说明](docs/README.zh-CN.md) · [Benchmark guide](docs/benchmark.md) · MIT
 
-Upload a **new directory** from macOS to a trusted SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.5 preview. NAS performance targets remain unverified.
+Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.6 preview. NAS performance targets remain unverified.
 
 ## Install from source
 
-Use Python 3.11+, OpenSSH and tar or rsync on both ends. The remote account needs a POSIX-compatible shell, find, mkdir, mv with -n, grep and wc. Optional SHA-256 verification uses sha256sum or shasum. Use SSH keys or an agent, and verify the server host key with SSH first. Configure nonstandard ports and usernames in your SSH config.
+Use Python 3.11+. For SSH, install OpenSSH and tar or rsync on both ends. The remote account needs a POSIX-compatible shell, find, mkdir, mv with -n, grep and wc. Optional SHA-256 verification uses sha256sum or shasum. Use SSH keys or an agent, and verify the server host key with SSH first. Configure nonstandard ports and usernames in your SSH config.
 
 ```sh
 python3 -m venv .venv
@@ -20,6 +20,21 @@ flasher resume TASK_ID
 
 The parent must exist and be writable. Use a fresh destination even if an existing directory is empty. The source directory's **contents** become the destination. Use --strategy auto, tar or rsync and --json for machine-readable results. Dry runs are offline estimates assuming both tools exist. Probe measures the SSH channel to /dev/null, without testing disk speed or directory permissions.
 
+## Direct SMB2/3
+
+No SSH or mounted drive is required. Specify the share name after the server, with an optional port (default 445). Use only trusted servers and networks. SMB signing is required. Signing does not guarantee transport encryption.
+
+```sh
+flasher upload ./photos smb://nas/share/photos --dry-run
+flasher probe smb://nas/share
+flasher upload ./photos smb://nas/share/photos --jobs 8 --sha256
+flasher resume TASK_ID
+```
+
+Enter the SMB username and password at the terminal. For unattended use, inject FLASHER_SMB_USER and FLASHER_SMB_PASSWORD from a secret manager. Never include credentials in the URL. Credentials are not saved in checkpoints. Resume with the same account. The target parent must allow list, create, write, timestamp updates, rename and removal of temporary files. SHA-256 reads the remote contents back.
+
+The SMB probe creates a random temporary file inside the specified directory, writes up to 32 MiB and removes it. It measures end-to-end write speed including storage and caching. SMB uploads create directories in order, then send individual files in concurrent batches starting at 32 files. No remote unpacker is needed. The offline check rejects incompatible Windows path characters, trailing spaces or dots and case/Unicode collisions. Use percent encoding for literal #, ? and % in URLs where allowed by the server.
+
 ## Transfer contract
 
 - Keep the source and remote staging area stable and private. Do not use a tree that other users can modify during a transfer. The scanner records ordinary files and directories, reports skipped links and special files, and checks for changes before publication. This is a consistency check, not a filesystem snapshot.
@@ -29,7 +44,7 @@ The parent must exist and be writable. Use a fresh destination even if an existi
 - The scheduler estimates launch time + bytes/rate + files × per-file cost. It compares the next directory-ordered batches and largest file, updating estimates from completed work. At 4,000 small files it tries two disjoint pilot batches when both transports exist. Jobs start at one and increase up to --jobs (default 8). Feedback is batch-granular. A single long file may show no progress until it finishes.
 - Automatic network probing starts at 256 MiB, with a budget of 1/32 of the payload capped at 32 MiB. Explicit probe uses up to 32 MiB. The three-second data budget excludes SSH setup and latency sampling. Reported utilization compares useful bytes to an estimate, so it may exceed 100%.
 
-SMB, incremental sync and a GUI are future work. See [benchmark guide](docs/benchmark.md) before running comparisons.
+Incremental sync and a GUI are future work. See [benchmark guide](docs/benchmark.md) before running comparisons.
 
 ## Development
 
@@ -41,4 +56,4 @@ ruff format --check src tests benchmarks
 python -m build
 ```
 
-Tests run real tar, rsync and shell commands through a temporary local SSH stand-in. No live NAS is contacted.
+Linux CI also exercises a temporary Samba server on loopback. SSH tests run real tar, rsync and shell commands through a temporary local SSH stand-in. No live NAS is contacted.

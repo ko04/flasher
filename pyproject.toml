@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flasher-transfer"
-version = "0.5.0"
-description = "Adaptive folder uploads over SSH"
+version = "0.6.0"
+description = "Adaptive folder uploads over SSH and SMB"
 requires-python = ">=3.11"
-dependencies = ["rich>=13"]
+dependencies = ["rich>=13", "smbprotocol>=1.18,<2"]
 license = "MIT"
 readme = "README.md"
 

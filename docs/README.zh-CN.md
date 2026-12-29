@@ -1,10 +1,32 @@
 # Flasher 使用说明
 
-从 macOS 向可信的 SSH 服务器首次上传整个目录。小文件通过 tar 流式解包，大文件优先使用 rsync。两端至少需要一种共同可用的传输工具。当前版本为 0.5 预览版，尚未验证真实 NAS 性能。
+从 macOS 向可信的 SMB 共享或 SSH 服务器首次上传整个目录。小文件通过 tar 流式解包，大文件优先使用 rsync。两端至少需要一种共同可用的传输工具。当前版本为 0.6 预览版，尚未验证真实 NAS 性能。
 
-## 安装与使用
+## 通过 SMB 直连 NAS
 
-使用 Python 3.11 或更新版本。先通过系统 SSH 核对服务器主机密钥并配置密钥登录。示例中的 nas 是 SSH 别名，替换为实际主机。远端需提供兼容 POSIX 的 shell、find、mkdir、支持 -n 的 mv、grep 和 wc。
+在项目目录安装 Python 3.11+ 环境和依赖。无需挂载共享，无需打开 NAS 的 SSH 服务。
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+flasher upload ./photos "smb://nas/share/photos" --dry-run
+flasher probe "smb://nas/share"
+flasher upload ./photos "smb://nas/share/photos" --jobs 8 --sha256
+flasher resume 任务ID
+```
+
+将 nas 换成 NAS 主机名或 IPv4 地址，share 换成共享名。默认端口 445，支持 smb://nas:1445/share/photos。目标父目录应已存在，最后一级 photos 必须是新目录。使用可信网络和支持签名的 SMB2/3 服务器，签名不保证传输加密。
+
+- 运行时在终端输入 SMB 用户名和密码。请勿将密码写入 URL。非交互环境可通过密钥管理器注入 FLASHER_SMB_USER 和 FLASHER_SMB_PASSWORD。任务数据库不记录密码，恢复时需使用相同账号。
+- probe 在指定目录创建随机临时文件，写入最多 32 MiB 后删除，测得的速度包含缓存和存储影响。请确保账号可列目录、创建、写入、设置修改时间、重命名和删除临时文件。
+- 先按层级创建目录，再以每批最多 32 个文件起步动态调整。SMB 不执行远端解包。默认校验目录、文件名和大小，--sha256 会通过网络读回文件内容。
+- 使用 --dry-run 提前检查不兼容字符、尾随空格或句点、大小写及 Unicode 归一化冲突。含 # 或 % 的地址分别用 %23 和 %25 表示。
+- 中断后保留已完成批次和暂存目录。未完成批次会重新传输。上传及恢复期间请勿修改源目录和暂存区。
+
+## 通过 SSH 上传
+
+使用 Python 3.11 或更新版本。使用 SSH 时，先通过系统 SSH 核对服务器主机密钥并配置密钥登录。示例中的 nas 是 SSH 别名，替换为实际主机。远端需提供兼容 POSIX 的 shell、find、mkdir、支持 -n 的 mv、grep 和 wc。
 
 ```sh
 python3 -m venv .venv

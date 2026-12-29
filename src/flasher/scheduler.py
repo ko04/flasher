@@ -5,7 +5,7 @@ from collections import deque
 
 from .optimizer import Control, Model
 from .scanner import M
-from .transports import rsync, tar_ssh
+from .transports import rsync, smb, tar_ssh
 
 
 class Queue:
@@ -37,6 +37,8 @@ class Queue:
             group = []
             size = 0
             cap = 512 if kind == "small" and self.trials else int(2000 * self.scale)
+            if "smb" in self.models:
+                cap = max(1, int(32 * self.scale))
             while queue and len(group) < cap:
                 n = max(0, queue[0].size)
                 if group and size + n > 32 * M * self.scale:
@@ -47,6 +49,9 @@ class Queue:
         if self.large and "large" not in self.heads:
             _, _, e = heapq.heappop(self.large)
             self.heads["large"] = ([e], e.size)
+        if "smb" in self.models and "dirs" in self.heads:
+            group, size = self.heads.pop("dirs")
+            return "dirs", "smb", group, size
         choices = []
         for kind, (group, size) in self.heads.items():
             if kind == "large" and reserve and "small" in self.heads:
@@ -97,7 +102,7 @@ async def schedule(
     transferred = 0
 
     async def worker(kind, method, group, size):
-        send = tar_ssh.send if method == "tar" else rsync.send
+        send = {"tar": tar_ssh.send, "rsync": rsync.send, "smb": smb.send}[method]
         for attempt in range(3):
             start = time.monotonic()
             try:
@@ -123,6 +128,8 @@ async def schedule(
     try:
         while queue or active:
             while queue and len(active) < ctrl.jobs:
+                if "smb" in methods and "dirs" in active.values():
+                    break
                 reserve = (
                     ctrl.jobs > 1
                     and list(active.values()).count("large") >= ctrl.jobs - 1
