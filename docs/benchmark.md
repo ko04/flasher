@@ -1,0 +1,22 @@
+# Benchmark guide / 基准测试
+
+Run against an existing, dedicated, writable remote parent. **Every run keeps its own output.** Three repetitions of four strategies require approximately 12 times the source size on the remote server, plus filesystem overhead. SHA-256 reads all files again and can dominate elapsed time.
+
+默认四种策略各执行三次，保留全部结果。请提前准备至少 12 倍源数据容量及足够的 inode。每次使用新的目标目录，不会自动删除测试数据。先在小目录上验证。
+
+```sh
+python benchmarks/generate.py mixed ./fixture
+flasher benchmark ./fixture nas:/volume1/bench --runs 3 --jobs 4 --sha256 --json > results.json
+```
+
+| Dataset | Files |
+| --- | --- |
+| tiny | 100,000 × 4 KiB |
+| small | 50,000 × 64 KiB |
+| medium | 1,000 × 1 MiB |
+| large | 5 × 1 GiB |
+| mixed | 100,000 × 1 KiB, 500 × 64 KiB, 100 × 1 MiB, 1 × 1 GiB |
+
+The generator uses a fixed random seed. Compare single-rsync, fixed-rsync, single-tar and adaptive on the same source, network and NAS. All modes use the same scan and verification policy. Each strategy runs in a fresh process. Median seconds includes scanning, connection, optional probe, transfer, verification and publication. Transfer_seconds isolates batch execution. CPU seconds covers the local process and waited-for children. Peak RSS is the largest individual local process high-water mark, excluding remote resources and detached SSH masters. Cache state and concurrent traffic can affect results.
+
+Acceptance targets for a future stable release are 2× single rsync on tiny files, 85% of probed throughput for large files and mixed elapsed time within 110% of the fastest fixed strategy. Confirm all hashes before interpreting speed. These are targets, not measured guarantees.
