@@ -108,6 +108,8 @@ async def upload(opts, quiet, task=None, mode=None):
                 )
             store.start()
             done = store.done()
+            if resume and is_smb:
+                await remote.check_resume(entries, done)
             pending = [e for e in entries if e.path not in done]
             monitor = Monitor(opts, entries, done, net, quiet)
             with monitor.live or nullcontext():

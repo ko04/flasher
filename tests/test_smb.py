@@ -32,6 +32,19 @@ class SMBTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 validate([Entry(n, 1, 1, 1) for n in names])
 
+    async def test_resume_reparse_point(self):
+        from types import SimpleNamespace
+
+        remote = SMB("smb://nas/share/out")
+        remote.stage = r"\\nas\share\stage"
+        directory = Entry("sub", -1, 0, 0)
+        junction = SimpleNamespace(st_mode=0o040755, st_file_attributes=0x400)
+        with (
+            patch("smbclient.lstat", return_value=junction),
+            self.assertRaisesRegex(ValueError, "reparse point"),
+        ):
+            await remote.check_resume([directory], {"sub"})
+
     async def test_offline(self):
         with tempfile.TemporaryDirectory() as td:
             for i in range(70):

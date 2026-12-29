@@ -20,3 +20,14 @@ flasher benchmark ./fixture nas:/volume1/bench --runs 3 --jobs 4 --sha256 --json
 The generator uses a fixed random seed. Compare single-rsync, fixed-rsync, single-tar and adaptive on the same source, network and NAS. All modes use the same scan and verification policy. Each strategy runs in a fresh process. Median seconds includes scanning, connection, optional probe, transfer, verification and publication. Transfer_seconds isolates batch execution. CPU seconds covers the local process and waited-for children. Peak RSS is the largest individual local process high-water mark, excluding remote resources and detached SSH masters. Cache state and concurrent traffic can affect results.
 
 Acceptance targets for a future stable release are 2× single rsync on tiny files, 85% of probed throughput for large files and mixed elapsed time within 110% of the fastest fixed strategy. Confirm all hashes before interpreting speed. These are targets, not measured guarantees.
+
+
+## SMB
+
+```sh
+flasher benchmark ./fixture smb://nas/share/bench --runs 3 --jobs 4 --sha256 --json
+```
+
+SMB compares one worker, fixed concurrency and adaptive concurrency. Three repetitions retain nine output directories. Use a dedicated test parent with sufficient free space. SHA-256 reads each output back over SMB.
+
+SMB 模式比较单路、固定并发与自适应并发。默认三轮共保留九份输出，需预留至少九倍源数据容量。开启 SHA-256 会额外通过网络读回全部文件。

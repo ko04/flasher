@@ -142,6 +142,15 @@ class SMB:
     def local_to_remote(self, name):
         return ntpath.join(self.stage, *name.split("/"))
 
+    async def check_resume(self, entries, done):
+        # Validate parent directories in order before retrying any file writes.
+        def check():
+            for entry in entries:
+                if entry.size < 0 and entry.path in done:
+                    plain_dir(self.local_to_remote(entry.path), self.kw)
+
+        await asyncio.to_thread(check)
+
     def copy(self, root, group, retry):
         for e in group:
             dst = self.local_to_remote(e.path)
@@ -184,7 +193,11 @@ class SMB:
                     for obj in it:
                         name = prefix + component(obj.name)
                         e = pending.pop(name, None)
-                        if e is None or obj.is_symlink():
+                        if (
+                            e is None
+                            or obj.smb_info.file_attributes & 0x400
+                            or obj.is_symlink()
+                        ):
                             raise RuntimeError(f"Unexpected SMB entry: {name!r}")
                         path = self.local_to_remote(name)
                         if e.size < 0 and obj.is_dir(follow_symlinks=False):
