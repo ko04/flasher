@@ -57,14 +57,14 @@ class SMBControl:
     """Rapidly grow the file window, then probe around the fastest observed size."""
 
     def __init__(self, limit, fixed=False):
-        if not 1 <= limit <= 512:
-            raise ValueError("SMB jobs must be between 1 and 512")
+        if limit < 1 or (fixed and limit > 512):
+            raise ValueError("Invalid SMB concurrency")
         self.limit = limit
         self.fixed = fixed
-        self.jobs = limit if fixed else min(16, limit)
+        self.jobs = limit if fixed else min(32, limit)
         self.best = self.jobs
         self.peak = 0
-        self.cooldown = 0
+        self.cooldown = self.stalls = 0
         self.history = [self.jobs]
 
     def change(self, jobs):
@@ -75,27 +75,37 @@ class SMBControl:
     def fail(self):
         if not self.fixed:
             self.change(self.jobs // 2)
-            self.peak = 0
+            self.peak = self.stalls = 0
             self.best = self.jobs
             self.cooldown = 2
 
     def sample(self, rate):
         if self.fixed:
             return
-        previous = self.peak
-        if rate > self.peak:
-            self.peak = rate
+        old = self.peak
+        if rate > old:
             self.best = self.jobs
+            self.peak = rate
         if self.cooldown:
             self.cooldown -= 1
             return
-        if not previous or rate >= previous * 1.04:
-            self.change(self.jobs * 2)
-        elif rate < previous * 0.85:
-            self.change(self.best if self.best < self.jobs else self.jobs // 2)
-            self.peak = 0
-            self.cooldown = 2
+        if not old or rate >= old * 1.08:
+            self.stalls = 0
+            self.change(
+                self.jobs * 2
+                if not old or rate >= old * 1.25
+                else self.jobs + self.jobs // 2
+            )
         else:
-            self.change(self.best)
-            self.cooldown = 1
-            self.peak *= 0.9
+            # Require two full observations before treating startup jitter as a loss.
+            self.stalls += 1
+            if self.stalls >= 2:
+                if self.best < self.jobs:
+                    self.change(self.best)
+                elif rate < old * 0.85:
+                    self.change(self.jobs // 2)
+                else:
+                    self.change(self.jobs + max(1, self.jobs // 4))
+                self.stalls = 0
+                self.cooldown = 2
+                self.peak = 0

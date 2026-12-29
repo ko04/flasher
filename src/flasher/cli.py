@@ -52,15 +52,15 @@ async def upload(opts, quiet, task=None, mode=None):
         root = Path(opts["source"]).resolve(strict=True)
         opts["source"] = str(root)
         is_smb = opts["dest"].startswith("smb://")
-        opts["jobs"] = opts.get("jobs") or (512 if is_smb else 8)
+        opts["jobs"] = opts.get("jobs") if is_smb else (opts.get("jobs") or 8)
         if opts.get("fixed_jobs"):
             if not is_smb:
                 raise ValueError("--fixed-jobs requires an SMB destination")
             opts["jobs"] = opts["fixed_jobs"]
             mode = "fixed-smb"
         if is_smb:
-            if not 1 <= opts["jobs"] <= 512:
-                raise ValueError("SMB jobs must be between 1 and 512")
+            if mode in ("fixed-smb", "single-smb") and not 1 <= opts["jobs"] <= 512:
+                raise ValueError("Fixed SMB jobs must be between 1 and 512")
             if smb.parse(opts["dest"])[3] < 2:
                 raise ValueError("Specify a new directory beneath the SMB share")
             methods_for(opts["strategy"], {"smb"})
@@ -210,12 +210,17 @@ async def benchmark(opts):
                 target,
                 "--strategy",
                 "auto" if mode == "adaptive" else mode.split("-")[1],
-                "--jobs",
-                str(1 if mode == "single-smb" else opts["jobs"]),
                 "--json",
                 "--_bench",
                 mode,
             ]
+            jobs = opts.get("jobs")
+            if mode == "single-smb":
+                jobs = 1
+            elif mode == "fixed-smb":
+                jobs = min(512, jobs or 512)
+            if jobs is not None:
+                args.extend(["--jobs", str(jobs)])
             if opts["sha256"]:
                 args.append("--sha256")
             row = json.loads(await run(args, timeout=86400, env=env))
@@ -256,9 +261,8 @@ async def dispatch(opts):
     if command == "resume":
         return await upload({}, quiet, opts["task"])
     if command == "benchmark":
-        opts["jobs"] = opts["jobs"] or (512 if opts["dest"].startswith("smb://") else 8)
-        if opts["dest"].startswith("smb://") and opts["jobs"] > 512:
-            raise ValueError("SMB jobs must be between 1 and 512")
+        if not opts["dest"].startswith("smb://"):
+            opts["jobs"] = opts["jobs"] or 8
         return await benchmark(opts)
     mode = opts.pop("_bench")
     result = await upload(opts, quiet, mode=mode)
@@ -277,7 +281,7 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.7.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.8.0")
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("upload", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
@@ -293,7 +297,7 @@ def main():
             concurrency.add_argument(
                 "--jobs",
                 type=positive,
-                help="maximum concurrent files (SMB default 512, SSH default 8)",
+                help="maximum concurrent files (SMB automatic unless specified, SSH default 8)",
             )
             p.add_argument("--sha256", action="store_true")
         p.add_argument(

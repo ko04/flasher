@@ -1,7 +1,8 @@
 import asyncio
 import heapq
+import resource
 import time
-from collections import deque
+from collections import Counter, deque
 
 from .optimizer import Control, Model, SMBControl
 from .scanner import M
@@ -96,20 +97,27 @@ async def schedule(
     queue = Queue(entries, methods, net)
     is_smb = "smb" in methods
     if is_smb:
-        if not 1 <= limit <= 512:
-            raise ValueError("SMB jobs must be between 1 and 512")
-        capacity = await remote.configure_workers(
-            min(limit, max(1, len(queue.small) + len(queue.medium) + len(queue.large)))
-        )
-        ctrl = SMBControl(capacity, fixed)
+        count = max(1, len(queue.small) + len(queue.medium) + len(queue.large))
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        budget = count if soft == resource.RLIM_INFINITY else max(1, (soft - 32) // 2)
+        ctrl = SMBControl(min(count, limit or count, budget), fixed)
+        capacity = await remote.configure_workers(ctrl.limit, ctrl.jobs)
+        if capacity < ctrl.jobs:
+            ctrl.limit = capacity
+            ctrl.change(capacity)
+            ctrl.best = capacity
     else:
         ctrl = Control(limit, net.get("bytes_per_second"))
     if fixed and not is_smb:
         ctrl.jobs = ctrl.best = limit
     active = {}
+    kinds = Counter()
+    finished = asyncio.Queue()
+    expanding = None
     window = time.monotonic()
     transferred = 0
     peak_active = completed = retries = 0
+    remaining = sum(e.size >= 0 for e in entries)
     pending_marks = []
     last_flush = last_refresh = last_failure = 0
 
@@ -117,6 +125,9 @@ async def schedule(
         if pending_marks:
             store.mark(pending_marks.copy())
             pending_marks.clear()
+
+    async def expand(target):
+        return target, await remote.grow(target)
 
     async def worker(kind, method, group, size):
         nonlocal retries, last_failure
@@ -151,29 +162,46 @@ async def schedule(
 
     try:
         while queue or active:
-            while queue and len(active) < ctrl.jobs:
-                if "smb" in methods and "dirs" in active.values():
+            if expanding and expanding.done():
+                requested, capacity = expanding.result()
+                if capacity < requested:
+                    ctrl.limit = capacity
+                    ctrl.change(min(ctrl.jobs, capacity))
+                expanding = None
+                window = time.monotonic()
+                transferred = completed = 0
+            slots = min(ctrl.jobs, capacity) if is_smb else ctrl.jobs
+            while queue and len(active) < slots:
+                if is_smb and kinds["dirs"]:
                     break
-                reserve = (
-                    ctrl.jobs > 1
-                    and list(active.values()).count("large") >= ctrl.jobs - 1
-                )
+                reserve = slots > 1 and kinds["large"] >= slots - 1
                 batch = queue.pop(reserve)
-                active[asyncio.create_task(worker(*batch))] = batch[0]
-            if "dirs" not in active.values():
+                task = asyncio.create_task(worker(*batch))
+                active[task] = batch[0]
+                kinds[batch[0]] += 1
+                task.add_done_callback(finished.put_nowait)
+            if not kinds["dirs"]:
                 peak_active = max(peak_active, len(active))
             if time.monotonic() - last_refresh >= 0.15:
                 monitor.refresh(len(active))
                 last_refresh = time.monotonic()
-            done, _ = await asyncio.wait(
-                active, timeout=0.5, return_when=asyncio.FIRST_COMPLETED
-            )
-            for job in done:
+            try:
+                async with asyncio.timeout(0.5):
+                    job = await finished.get()
+            except TimeoutError:
+                continue
+            while True:
                 transferred += job.result()
-                if active.pop(job) != "dirs":
+                kind = active.pop(job)
+                kinds[kind] -= 1
+                if kind != "dirs":
+                    remaining -= 1
                     completed += 1
                 elif is_smb:
                     window = time.monotonic()
+                if finished.empty():
+                    break
+                job = finished.get_nowait()
             now = time.monotonic()
             if is_smb:
                 if len(pending_marks) >= 64 or now - last_flush >= 0.25:
@@ -182,12 +210,16 @@ async def schedule(
                 # Include a per-file cost so empty and tiny files drive feedback too.
                 if (
                     not fixed
+                    and expanding is None
                     and queue
+                    and remaining >= 2 * ctrl.jobs
                     and completed >= ctrl.jobs
                     and now - window >= 0.15
                 ):
                     ctrl.sample((transferred + completed * 65536) / (now - window))
-                    window, transferred, completed = now, 0, 0
+                    if ctrl.jobs > capacity:
+                        expanding = asyncio.create_task(expand(ctrl.jobs))
+                    window, transferred, completed = time.monotonic(), 0, 0
             elif not fixed and now - window >= 2 and transferred:
                 ctrl.sample(transferred / (now - window))
                 window, transferred = now, 0
@@ -195,6 +227,8 @@ async def schedule(
         for job in active:
             job.cancel()
         await asyncio.gather(*active, return_exceptions=True)
+        if expanding:
+            await asyncio.gather(expanding, return_exceptions=True)
         flush()
     return {
         "best_jobs": ctrl.best,
@@ -203,7 +237,7 @@ async def schedule(
         **(
             {
                 "job_limit": limit,
-                "worker_capacity": capacity,
+                "worker_capacity": min(ctrl.limit, capacity),
                 "peak_workers": remote.peak_workers,
                 "job_history": ctrl.history,
             }

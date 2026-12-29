@@ -42,7 +42,7 @@ class Monitor:
         eta = f"{(self.total - used) / rate:.0f}s" if rate else "—"
         self.live.update(
             Text(
-                f"Flasher  {self.opts['source']} → {self.opts['dest']}\n{self.opts['strategy']}   workers {jobs}/{self.opts['jobs']}   network {self.cap / 1e6:.1f} MB/s\n{'━' * int(progress * 30)}{'·' * (30 - int(progress * 30))} {progress:.1%} files {self.previous + self.n}/{self.count}\n{used / 1e6:.1f}/{self.total / 1e6:.1f} MB   {rate / 1e6:.1f} MB/s   {self.n / elapsed:.0f} files/s   {pct}   ETA {eta}\n{dict(self.kinds)}"
+                f"Flasher  {self.opts['source']} → {self.opts['dest']}\n{self.opts['strategy']}   workers {jobs}/{self.opts['jobs'] or 'auto'}   network {self.cap / 1e6:.1f} MB/s\n{'━' * int(progress * 30)}{'·' * (30 - int(progress * 30))} {progress:.1%} files {self.previous + self.n}/{self.count}\n{used / 1e6:.1f}/{self.total / 1e6:.1f} MB   {rate / 1e6:.1f} MB/s   {self.n / elapsed:.0f} files/s   {pct}   ETA {eta}\n{dict(self.kinds)}"
             ),
             refresh=True,
         )

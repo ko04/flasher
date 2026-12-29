@@ -18,7 +18,10 @@ from threading import Lock
 from urllib.parse import unquote, urlsplit
 
 import smbclient
+from smbclient._io import SMBFileIO, SMBFileTransaction, set_info
 from smbprotocol.exceptions import SMBException
+from smbprotocol.file_info import FileBasicInformation
+from smbprotocol.structure import DateTimeField
 
 from ..scanner import M
 
@@ -134,7 +137,7 @@ class SMB:
             )
 
     def negotiate(self, session, limit):
-        # Keep a spare credit per file beyond the three needed for compound I/O.
+        # A small compound write consumes four credits. Reserve 25% for metadata and credit fluctuations.
         conn = session.connection
         target = min(limit, 128) * 4
         for _ in range(8):
@@ -150,32 +153,56 @@ class SMB:
             if granted <= 1:
                 break
         window = conn.sequence_window
-        return max(1, min(limit, 128, (window["high"] - window["low"]) // 4))
+        return max(1, min(limit, 128, (window["high"] - window["low"]) * 3 // 16))
 
-    async def configure_workers(self, limit):
+    async def configure_workers(self, limit, initial=None):
+        self.capacity = 0
+        self.pool = ThreadPoolExecutor(max_workers=limit, thread_name_prefix="smb-file")
+        return await self.grow(initial or limit)
+
+    async def grow(self, target):
+        # Only open sessions when measured demand exceeds existing credits.
         def setup():
-            counts = [self.negotiate(self.session, limit)]
-            while sum(counts) < limit and len(counts) < 4:
-                kw = {"port": self.kw["port"], "connection_cache": {}}
-                self.channels.append(kw)
+            while self.capacity < target:
+                kw = self.kw
+                session = self.session
+                if self.capacity:
+                    kw = {"port": self.kw["port"], "connection_cache": {}}
+                    self.channels.append(kw)
+                    try:
+                        session = self.connect(kw)
+                        plain_dir(self.stage, kw)
+                    except (SMBException, OSError):
+                        break
                 try:
-                    session = self.connect(kw)
-                    plain_dir(self.stage, kw)
-                    counts.append(self.negotiate(session, limit - sum(counts)))
-                except (SMBException, OSError, TimeoutError):
-                    # A NAS can restrict simultaneous sessions per account.
-                    break
-            for i in range(max(counts)):
-                for kw, count in zip(self.channels, counts, strict=False):
-                    if i < count:
-                        self.slots.put(kw)
-            return sum(counts)
+                    count = self.negotiate(session, 128)
+                except (SMBException, OSError):
+                    if self.capacity:
+                        break
+                    raise
+                for _ in range(count):
+                    self.slots.put(kw)
+                self.capacity += count
+            return self.capacity
 
-        self.capacity = await asyncio.to_thread(setup)
-        self.pool = ThreadPoolExecutor(
-            max_workers=self.capacity, thread_name_prefix="smb-file"
-        )
-        return self.capacity
+        return await asyncio.to_thread(setup)
+
+    def write_small(self, src, dst, entry, kw):
+        # CREATE + WRITE + SET_INFO + CLOSE with one round trip.
+        with src.open("rb") as f:
+            data = f.read(entry.size + 1)
+        if len(data) != entry.size:
+            raise ValueError(f"Source changed: {entry.path!r}")
+        raw = SMBFileIO(dst, mode="xb", **kw)
+        txn = SMBFileTransaction(raw)
+        if data:
+            txn += raw.fd.write(data, send=False)
+        info = FileBasicInformation()
+        info["last_write_time"] = entry.mtime // 100 + DateTimeField.EPOCH_FILETIME
+        set_info(txn, info)
+        txn.commit()
+        if data and txn.results[0] != len(data):
+            raise OSError("Short SMB write")
 
     async def prepare(self, task, resume):
         if self.depth < 2:
@@ -245,6 +272,9 @@ class SMB:
                     if not stat.S_ISREG(st.st_mode) or st.st_file_attributes & 0x400:
                         raise ValueError("Unexpected object in SMB staging area")
                     smbclient.remove(dst, **kw)
+            if not retry and e.size <= 65536:
+                self.write_small(root / e.path, dst, e, kw)
+                continue
             chunk = min(192 * 1024, max(8192, e.size))
             with (
                 (root / e.path).open("rb") as src,
@@ -292,6 +322,16 @@ class SMB:
             files = iter(e for e in entries if e.size >= 0)
 
             def digest(entry):
+                if 0 < entry.size <= 65536:
+                    raw = SMBFileIO(
+                        self.local_to_remote(entry.path), mode="rb", **self.kw
+                    )
+                    txn = SMBFileTransaction(raw)
+                    txn += raw.fd.read(0, entry.size, send=False)
+                    txn.commit()
+                    if hashlib.sha256(txn.results[0]).hexdigest() != entry.digest:
+                        raise RuntimeError(f"SHA-256 mismatch: {entry.path!r}")
+                    return
                 h = hashlib.sha256()
                 with smbclient.open_file(
                     self.local_to_remote(entry.path), "rb", buffering=65536, **self.kw
@@ -308,7 +348,7 @@ class SMB:
                     )
 
             tasks = [
-                asyncio.create_task(reader()) for _ in range(min(16, self.capacity))
+                asyncio.create_task(reader()) for _ in range(min(32, self.capacity))
             ]
             try:
                 await asyncio.gather(*tasks)

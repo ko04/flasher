@@ -59,7 +59,9 @@ class SMBTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(SMB, "__aenter__", side_effect=AssertionError):
                 result = await upload(opts, True)
             self.assertEqual(result["estimated_batches"], {"smb": 70})
-            self.assertEqual(result["job_limit"], 512)
+            self.assertIsNone(result["job_limit"])
+            opts["jobs"] = 4096
+            self.assertEqual((await upload(opts, True))["job_limit"], 4096)
             opts["fixed_jobs"] = 513
             with self.assertRaises(ValueError):
                 await upload(opts, True)
@@ -117,17 +119,37 @@ class FileWindowTests(unittest.IsolatedAsyncioTestCase):
     def test_grow_and_backoff(self):
         from flasher.optimizer import SMBControl
 
-        control = SMBControl(512)
+        control = SMBControl(4096)
         for rate in (100, 190, 310, 420, 650, 900):
             control.sample(rate)
-        self.assertEqual(control.history, [16, 32, 64, 128, 256, 512])
+        self.assertEqual(control.history, [32, 64, 128, 256, 512, 1024, 2048])
         control.sample(200)
-        self.assertEqual(control.jobs, 256)
+        self.assertEqual(control.jobs, 2048)
+        control.sample(200)
+        self.assertEqual(control.jobs, 1024)
         control.fail()
-        self.assertEqual(control.jobs, 128)
-        for invalid in (0, 513):
-            with self.assertRaises(ValueError):
-                SMBControl(invalid)
+        self.assertEqual(control.jobs, 512)
+        with self.assertRaises(ValueError):
+            SMBControl(0)
+        with self.assertRaises(ValueError):
+            SMBControl(513, fixed=True)
+
+    async def test_pool_can_expand_beyond_four_connections(self):
+        from unittest.mock import Mock
+
+        remote = SMB("smb://nas/share/out")
+        remote.session = Mock()
+        remote.stage = "stage"
+        with (
+            patch.object(remote, "negotiate", return_value=96),
+            patch.object(remote, "connect"),
+            patch("flasher.transports.smb.plain_dir"),
+        ):
+            self.assertEqual(await remote.configure_workers(1500, 32), 96)
+            self.assertEqual(len(remote.channels), 1)
+            self.assertGreaterEqual(await remote.grow(800), 800)
+            self.assertGreater(len(remote.channels), 4)
+        remote.pool.shutdown()
 
     def test_credit_budget(self):
         from unittest.mock import Mock
@@ -135,10 +157,10 @@ class FileWindowTests(unittest.IsolatedAsyncioTestCase):
         session = Mock()
         session.connection.sequence_window = {"low": 100, "high": 612}
         remote = SMB("smb://nas/share/out")
-        self.assertEqual(remote.negotiate(session, 512), 128)
+        self.assertEqual(remote.negotiate(session, 512), 96)
         session.connection.sequence_window["high"] = 164
         session.connection.echo.return_value = 1
-        self.assertEqual(remote.negotiate(session, 512), 16)
+        self.assertEqual(remote.negotiate(session, 512), 12)
 
     async def test_real_file_slots(self):
         import asyncio
@@ -160,7 +182,10 @@ class FileWindowTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             running -= 1
 
-        with patch("flasher.scheduler.smb.send", send):
+        with (
+            patch("flasher.scheduler.smb.send", send),
+            patch("flasher.scheduler.resource.getrlimit", return_value=(4096, 4096)),
+        ):
             report = await schedule(
                 remote, None, files, {"smb"}, {}, 512, store, Mock(), fixed=True
             )

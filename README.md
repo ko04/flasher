@@ -2,7 +2,7 @@
 
 [中文说明](docs/README.zh-CN.md) · [Benchmark guide](docs/benchmark.md) · MIT
 
-Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.7 preview. Performance varies by workload and server.
+Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.8 preview. Performance varies by workload and server.
 
 ## Install from source
 
@@ -27,13 +27,13 @@ No SSH or mounted drive is required. Specify the share name after the server, wi
 ```sh
 flasher upload ./photos smb://nas/share/photos --dry-run
 flasher probe smb://nas/share
-flasher upload ./photos smb://nas/share/photos --jobs 512 --sha256
+flasher upload ./photos smb://nas/share/photos --sha256
 flasher resume TASK_ID
 ```
 
 Enter the SMB username and password at the terminal. For unattended use, inject FLASHER_SMB_USER and FLASHER_SMB_PASSWORD from a secret manager. Never include credentials in the URL. Credentials are not saved in checkpoints. Resume with the same account. The target parent must allow list, create, write, timestamp updates, rename and removal of temporary files. SHA-256 reads the remote contents back.
 
-The SMB probe creates a random temporary file inside the specified directory, writes up to 32 MiB and removes it. It measures end-to-end write speed including storage and caching. SMB uploads create directories in order, then schedule one file per worker. The default SMB ceiling is 512 files. The adaptive window starts at up to 16, doubles on gains, and backs off on slowdown or errors. Up to four signed sessions share the work, with per-session limits based on granted credits. Actual concurrency also depends on file count and host resources. Use --jobs N to lower the ceiling or --fixed-jobs N for a fixed target (1–512, SMB only). High values can increase NAS load. SHA-256 readback uses up to 16 workers. JSON reports job_history (target), peak_in_flight (scheduled) and peak_workers (simultaneously executing). No remote unpacker is needed. The offline check rejects incompatible Windows path characters, trailing spaces or dots and case/Unicode collisions. Use percent encoding for literal #, ? and % in URLs where allowed by the server.
+The SMB probe creates a random temporary file inside the specified directory, writes up to 32 MiB and removes it. It measures end-to-end write speed including storage and caching. SMB uploads create directories in order, then schedule one file per worker. Adaptive SMB has no preset worker ceiling. It starts at up to 32 files, samples throughput, grows on sustained gains and backs off on degradation or errors. Extra signed sessions open on demand with reserved SMB credits. File count, available descriptors and server resources still constrain concurrency. Use --jobs N for an optional positive ceiling (including values above 512), or --fixed-jobs N for fixed concurrency (1–512). Files up to 64 KiB use compound operations. SHA-256 readback uses up to 32 workers. JSON reports job_limit (null by default), job_history (target), peak_in_flight (scheduled) and peak_workers (simultaneously executing). No remote unpacker is needed. The offline check rejects incompatible Windows path characters, trailing spaces or dots and case/Unicode collisions. Use percent encoding for literal #, ? and % in URLs where allowed by the server.
 
 ## Transfer contract
 
