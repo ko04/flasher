@@ -31,3 +31,8 @@ flasher benchmark ./fixture smb://nas/share/bench --runs 3 --jobs 4 --sha256 --j
 SMB compares one worker, fixed concurrency and adaptive concurrency. Three repetitions retain nine output directories. Use a dedicated test parent with sufficient free space. SHA-256 reads each output back over SMB.
 
 SMB 模式比较单路、固定并发与自适应并发。默认三轮共保留九份输出，需预留至少九倍源数据容量。开启 SHA-256 会额外通过网络读回全部文件。
+
+
+For SMB, omit --jobs to compare a single worker, a fixed target of 512 and adaptive scheduling with no preset ceiling. With --jobs N, adaptive scheduling is capped at N and the fixed baseline uses min(N, 512). Actual concurrency is recorded in peak_workers.
+
+SMB 基准测试省略 --jobs 时，对比单路、固定 512 路和无预设上限的自适应调度。指定 --jobs N 时，自适应上限为 N，固定组使用 N 和 512 中较小的值。请结合 peak_workers 查看实际并发。
