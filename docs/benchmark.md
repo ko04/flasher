@@ -36,3 +36,10 @@ SMB 模式比较单路、固定并发与自适应并发。默认三轮共保留�
 For SMB, omit --jobs to compare a single worker, a fixed target of 512 and adaptive scheduling with no preset ceiling. With --jobs N, adaptive scheduling is capped at N and the fixed baseline uses min(N, 512). Actual concurrency is recorded in peak_workers.
 
 SMB 基准测试省略 --jobs 时，对比单路、固定 512 路和无预设上限的自适应调度。指定 --jobs N 时，自适应上限为 N，固定组使用 N 和 512 中较小的值。请结合 peak_workers 查看实际并发。
+
+
+### SMB timing / SMB 计时
+
+Since 0.9, transfer_seconds measures elapsed time through the last completed write or directory creation, including overlapping verification work. It is zero for a fully checkpointed resume. pipeline_seconds includes the remaining checks. Use seconds for end-to-end comparisons across versions. first_file_seconds and first_check_seconds record when the first file and check were scheduled, relative to the start of the pipeline. A missing stage has a null start time.
+
+从 0.9 开始，transfer_seconds 计算至最后一次写入或建目录完成，期间可能已在并行校验。完全跳过写入的恢复任务为零。pipeline_seconds 包含整个流水线，跨版本比较请使用完整耗时 seconds。stages 中 dirs、file、list、hash 分别对应就绪目录、已写文件、已核对清单和已校验内容。清单数包含暂存根目录。
