@@ -19,7 +19,7 @@ from .monitor import Monitor
 from .probe import probe
 from .scanner import M, scan
 from .scheduler import Queue, schedule
-from .transports import rsync, tar_ssh
+from .transports import rsync, smb, tar_ssh
 from .transports.base import Remote, destination, run
 
 
@@ -51,7 +51,13 @@ async def upload(opts, quiet, task=None, mode=None):
             opts, saved = store.load()
         root = Path(opts["source"]).resolve(strict=True)
         opts["source"] = str(root)
-        destination(opts["dest"])
+        is_smb = opts["dest"].startswith("smb://")
+        if is_smb:
+            if smb.parse(opts["dest"])[3] < 2:
+                raise ValueError("Specify a new directory beneath the SMB share")
+            methods_for(opts["strategy"], {"smb"})
+        else:
+            destination(opts["dest"])
         if (
             Path(os.getenv("FLASHER_HOME", Path.home() / ".flasher"))
             .resolve()
@@ -59,19 +65,27 @@ async def upload(opts, quiet, task=None, mode=None):
         ):
             raise ValueError("Set FLASHER_HOME outside the source tree")
         entries, skipped = await asyncio.to_thread(scan, root, opts["sha256"])
+        if is_smb:
+            smb.validate(entries)
         info = summary(entries, skipped)
         if resume and entries != saved:
             raise ValueError("Source changed since checkpoint")
         if opts.get("dry_run"):
-            queue = Queue(entries, methods_for(opts["strategy"], {"tar", "rsync"}), {})
+            queue = Queue(
+                entries,
+                methods_for(opts["strategy"], {"smb"} if is_smb else {"tar", "rsync"}),
+                {},
+            )
             batches = Counter()
             while queue:
                 batches[queue.pop()[1]] += 1
             return dict(**info, estimated_batches=batches, offline=True)
-        async with Remote(opts["dest"]) as remote:
+        async with (smb.SMB if is_smb else Remote)(opts["dest"]) as remote:
             methods = methods_for(opts["strategy"], remote.methods)
-            if opts["sha256"] and not remote.tools.intersection(
-                {"sha256sum", "shasum"}
+            if (
+                not is_smb
+                and opts["sha256"]
+                and not remote.tools.intersection({"sha256sum", "shasum"})
             ):
                 raise ValueError("Remote SHA-256 tool missing")
             if not resume:
@@ -80,11 +94,18 @@ async def upload(opts, quiet, task=None, mode=None):
             await remote.prepare(task, resume)
             if not quiet:
                 print("Task", task, file=sys.stderr, flush=True)
-            net = (
-                await probe(remote, min(32, info["bytes"] // (32 * M)))
-                if info["bytes"] >= 256 * M and opts["strategy"] == "auto"
-                else {}
-            )
+            net = {}
+            if (
+                info["bytes"] >= 256 * M
+                and opts["strategy"] == "auto"
+                and mode != "fixed-smb"
+            ):
+                budget = min(32, info["bytes"] // (32 * M))
+                net = (
+                    await remote.probe(budget, staged=True)
+                    if is_smb
+                    else await probe(remote, budget)
+                )
             store.start()
             done = store.done()
             pending = [e for e in entries if e.path not in done]
@@ -108,7 +129,7 @@ async def upload(opts, quiet, task=None, mode=None):
                         opts["jobs"],
                         store,
                         monitor,
-                        mode == "fixed-rsync",
+                        mode in ("fixed-rsync", "fixed-smb", "single-smb"),
                         resume,
                     )
                 monitor.refresh(0)
@@ -146,13 +167,24 @@ async def upload(opts, quiet, task=None, mode=None):
 
 
 async def benchmark(opts):
-    host, path = destination(opts["dest"])
+    is_smb = opts["dest"].startswith("smb://")
+    env = None
+    if is_smb:
+        smb.parse(opts["dest"])
+        parent = opts["dest"].rstrip("/")
+        user, password = smb.credentials()
+        env = {**os.environ, "FLASHER_SMB_USER": user, "FLASHER_SMB_PASSWORD": password}
+        modes = ("single-smb", "fixed-smb", "adaptive")
+    else:
+        host, path = destination(opts["dest"])
+        parent = f"{host}:{path}"
+        modes = ("single-rsync", "fixed-rsync", "single-tar", "adaptive")
     token = uuid.uuid4().hex[:10]
     results = {}
-    for mode in ("single-rsync", "fixed-rsync", "single-tar", "adaptive"):
+    for mode in modes:
         rows = []
         for i in range(opts["runs"]):
-            target = f"{host}:{path}/flasher-{token}-{mode}-{i}"
+            target = f"{parent}/flasher-{token}-{mode}-{i}"
             args = [
                 sys.executable,
                 "-m",
@@ -163,14 +195,14 @@ async def benchmark(opts):
                 "--strategy",
                 "auto" if mode == "adaptive" else mode.split("-")[1],
                 "--jobs",
-                str(opts["jobs"]),
+                str(1 if mode == "single-smb" else opts["jobs"]),
                 "--json",
                 "--_bench",
                 mode,
             ]
             if opts["sha256"]:
                 args.append("--sha256")
-            row = json.loads(await run(args, timeout=86400))
+            row = json.loads(await run(args, timeout=86400, env=env))
             rows.append(row)
         results[mode] = {
             "runs": rows,
@@ -200,6 +232,9 @@ async def dispatch(opts):
     quiet = opts.pop("json")
     command = opts.pop("command")
     if command == "probe":
+        if opts["dest"].startswith("smb://"):
+            async with smb.SMB(opts["dest"]) as remote:
+                return await remote.probe()
         async with Remote(opts["dest"]) as remote:
             return await probe(remote)
     if command == "resume":
@@ -223,7 +258,7 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.5.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.6.0")
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("upload", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
@@ -231,12 +266,17 @@ def main():
             p.add_argument("source")
             p.add_argument("--jobs", type=positive, default=8)
             p.add_argument("--sha256", action="store_true")
-        p.add_argument("task" if name == "resume" else "dest")
+        p.add_argument(
+            "task" if name == "resume" else "dest",
+            help="task ID"
+            if name == "resume"
+            else "host:/path or smb://host/share/path",
+        )
         p.add_argument("--json", action="store_true")
         if name == "upload":
             p.add_argument("--dry-run", action="store_true")
             p.add_argument(
-                "--strategy", choices=["auto", "tar", "rsync"], default="auto"
+                "--strategy", choices=["auto", "tar", "rsync", "smb"], default="auto"
             )
             p.add_argument("--_bench", help=argparse.SUPPRESS)
         if name == "benchmark":
@@ -246,7 +286,14 @@ def main():
         data = asyncio.run(dispatch(vars(args).copy()))
     except KeyboardInterrupt:
         raise SystemExit(130)
-    except (RuntimeError, ValueError, OSError, sqlite3.Error) as e:
+    except (
+        RuntimeError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+        smb.SMBException,
+        EOFError,
+    ) as e:
         error = str(e) or type(e).__name__
         print(json.dumps({"error": error}) if args.json else error, file=sys.stderr)
         raise SystemExit(1)

@@ -21,10 +21,11 @@ def destination(spec):
     return host, PurePosixPath("/" + path.lstrip("/"))
 
 
-async def run(args, data=b"", timeout=3600, cwd=None, stdin=None):
+async def run(args, data=b"", timeout=3600, cwd=None, stdin=None, env=None):
     p = await asyncio.create_subprocess_exec(
         *args,
         cwd=cwd,
+        env=env,
         stdin=asyncio.subprocess.PIPE if stdin is None else stdin,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
