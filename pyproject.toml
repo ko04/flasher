@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "0.5.0"
 description = "Adaptive folder uploads over SSH"
 requires-python = ">=3.11"
 dependencies = ["rich>=13"]
-license = {file = "LICENSE"}
+license = "MIT"
 readme = "README.md"
 
 [project.scripts]
