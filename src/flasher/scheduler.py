@@ -125,7 +125,7 @@ async def schedule(
     last_flush = last_refresh = last_failure = 0
 
     def flush():
-        if pending_marks:
+        if pending_marks and store is not None:
             store.mark(pending_marks.copy())
             pending_marks.clear()
 
@@ -174,7 +174,8 @@ async def schedule(
             elif elapsed < 0.75:
                 queue.scale = min(4, queue.scale * 1.5)
         if is_smb:
-            pending_marks.extend(group)
+            if store is not None:
+                pending_marks.extend(group)
         else:
             store.mark(group)
         monitor.record(group, size, method)

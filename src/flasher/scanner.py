@@ -33,21 +33,21 @@ def scan(root: Path, sha=False):
     skipped = []
     if not root.is_dir():
         raise ValueError("Source must be a directory")
-    stack = [root]
+    stack = [(root, "")]
     while stack:
-        with os.scandir(stack.pop()) as it:
+        folder, prefix = stack.pop()
+        with os.scandir(folder) as it:
             for obj in it:
-                p = Path(obj.path)
-                name = p.relative_to(root).as_posix()
+                name = prefix + obj.name
                 st = obj.stat(follow_symlinks=False)
                 digest = ""
                 if stat.S_ISDIR(st.st_mode):
-                    stack.append(p)
+                    stack.append((obj.path, name + "/"))
                     size = -1
                 elif stat.S_ISREG(st.st_mode):
                     size = st.st_size
                     if sha:
-                        with p.open("rb") as f:
+                        with open(obj.path, "rb") as f:
                             digest = hashlib.file_digest(f, "sha256").hexdigest()
                 else:
                     skipped.append(name)

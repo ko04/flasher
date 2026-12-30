@@ -257,6 +257,10 @@ def positive(s):
 async def dispatch(opts):
     quiet = opts.pop("json")
     command = opts.pop("command")
+    if command == "sync":
+        from .sync import sync
+
+        return await sync(opts, quiet)
     if command == "probe":
         if opts["dest"].startswith("smb://"):
             async with smb.SMB(opts["dest"]) as remote:
@@ -286,11 +290,11 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.9.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.10.0")
     subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("upload", "probe", "resume", "benchmark"):
+    for name in ("upload", "sync", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
-        if name in ("upload", "benchmark"):
+        if name in ("upload", "sync", "benchmark"):
             p.add_argument("source")
             concurrency = p.add_mutually_exclusive_group()
             if name == "upload":
@@ -312,8 +316,9 @@ def main():
             else "host:/path or smb://host/share/path",
         )
         p.add_argument("--json", action="store_true")
-        if name == "upload":
+        if name in ("upload", "sync"):
             p.add_argument("--dry-run", action="store_true")
+        if name == "upload":
             p.add_argument(
                 "--strategy", choices=["auto", "tar", "rsync", "smb"], default="auto"
             )

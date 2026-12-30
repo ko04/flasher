@@ -63,9 +63,12 @@ def parse(spec):
 
 def validate(entries):
     seen = set()
+    checked = set()
     for entry in entries:
         for part in entry.path.split("/"):
-            component(part)
+            if part not in checked:
+                component(part)
+                checked.add(part)
         key = unicodedata.normalize("NFC", entry.path).casefold()
         if key in seen:
             raise ValueError(f"SMB name collision: {entry.path!r}")
@@ -91,6 +94,10 @@ def plain_dir(path, kw):
     st = smbclient.lstat(path, **kw)
     if not stat.S_ISDIR(st.st_mode) or st.st_file_attributes & 0x400:
         raise ValueError("Expected a regular SMB directory, not a reparse point")
+
+
+class HashMismatch(ValueError):
+    pass
 
 
 class SMB:
@@ -338,7 +345,7 @@ class SMB:
                 while block := f.read(65536):
                     h.update(block)
         if h.hexdigest() != entry.digest:
-            raise ValueError(f"SHA-256 mismatch: {entry.path!r}")
+            raise HashMismatch(f"SHA-256 mismatch: {entry.path!r}")
 
     async def probe(self, budget=32, staged=False):
         def measure():
