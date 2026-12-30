@@ -85,6 +85,20 @@ exit 1
             "strategy": "auto",
         }
 
+    def test_dashboard_upload(self):
+        from flasher.web import Dashboard
+
+        board = Dashboard()
+        board.start({**self.opts, "command": "upload", "strategy": "tar"})
+        board.worker.join(30)
+        cur = board.snapshot()["current"]
+        self.assertEqual(cur["phase"], "已完成", cur)
+        self.assertEqual(cur["files"], 3)
+        self.assertEqual(cur["used"], cur["total"])
+        self.assertEqual(
+            (self.dst / "medium").read_bytes(), (self.src / "medium").read_bytes()
+        )
+
     async def test_tar(self):
         self.opts["strategy"] = "tar"
         await self.check_upload()

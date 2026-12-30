@@ -14,6 +14,7 @@ import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 from queue import SimpleQueue
 from threading import Lock
 from urllib.parse import unquote, urlsplit
@@ -75,7 +76,14 @@ def validate(entries):
         seen.add(key)
 
 
+session_credentials = ContextVar("session_credentials", default=None)
+
+
 def credentials():
+    if pair := session_credentials.get():
+        if not all(pair):
+            raise ValueError("请在网页中填写 SMB 用户名和密码")
+        return pair
     user = os.environ.get("FLASHER_SMB_USER")
     password = os.environ.get("FLASHER_SMB_PASSWORD")
     if not user and sys.stdin.isatty():
