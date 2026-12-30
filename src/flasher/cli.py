@@ -15,7 +15,7 @@ from pathlib import Path
 from rich.console import Console
 
 from .checkpoint import Store
-from .monitor import Monitor
+from .monitor import Monitor, emit
 from .probe import probe
 from .scanner import M, scan
 from .scheduler import Queue, schedule
@@ -72,6 +72,7 @@ async def upload(opts, quiet, task=None, mode=None):
             .is_relative_to(root)
         ):
             raise ValueError("Set FLASHER_HOME outside the source tree")
+        emit(phase="扫描本地目录")
         entries, skipped = await asyncio.to_thread(scan, root, opts["sha256"])
         if is_smb:
             smb.validate(entries)
@@ -95,6 +96,7 @@ async def upload(opts, quiet, task=None, mode=None):
                 job_limit=opts["jobs"],
                 fixed=mode == "fixed-smb",
             )
+        emit(phase="连接目标", total_files=info["files"], total=info["bytes"])
         async with (smb.SMB if is_smb else Remote)(opts["dest"]) as remote:
             methods = methods_for(opts["strategy"], remote.methods)
             if (
@@ -106,6 +108,7 @@ async def upload(opts, quiet, task=None, mode=None):
             if not resume:
                 store = Store(task, True)
                 store.save(opts, entries)
+            emit(task=task, phase="准备暂存目录")
             await remote.prepare(task, resume)
             if not quiet:
                 print("Task", task, file=sys.stderr, flush=True)
@@ -115,6 +118,7 @@ async def upload(opts, quiet, task=None, mode=None):
                 and opts["strategy"] == "auto"
                 and mode != "fixed-smb"
             ):
+                emit(phase="探测带宽")
                 budget = min(32, info["bytes"] // (32 * M))
                 net = (
                     await remote.probe(budget, staged=True)
@@ -162,6 +166,7 @@ async def upload(opts, quiet, task=None, mode=None):
                 raise RuntimeError(
                     "Source changed during transfer, publication aborted"
                 )
+            emit(phase="发布文件", workers=0)
             await remote.publish()
             seconds = time.monotonic() - start
             return dict(
@@ -290,8 +295,11 @@ async def dispatch(opts):
 
 def main():
     parser = argparse.ArgumentParser(prog="flasher")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.10.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.11.0")
     subs = parser.add_subparsers(dest="command", required=True)
+    web = subs.add_parser("web", help="Open the local Flasher dashboard")
+    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--no-open", action="store_true")
     for name in ("upload", "sync", "probe", "resume", "benchmark"):
         p = subs.add_parser(name)
         if name in ("upload", "sync", "benchmark"):
@@ -327,6 +335,10 @@ def main():
             p.add_argument("--runs", type=positive, default=3)
     args = parser.parse_args()
     try:
+        if args.command == "web":
+            from .web import serve
+
+            return serve(args.port, args.no_open)
         data = asyncio.run(dispatch(vars(args).copy()))
     except KeyboardInterrupt:
         raise SystemExit(130)
@@ -339,7 +351,10 @@ def main():
         EOFError,
     ) as e:
         error = str(e) or type(e).__name__
-        print(json.dumps({"error": error}) if args.json else error, file=sys.stderr)
+        print(
+            json.dumps({"error": error}) if getattr(args, "json", False) else error,
+            file=sys.stderr,
+        )
         raise SystemExit(1)
     if args.json:
         print(json.dumps(data, ensure_ascii=False))

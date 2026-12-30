@@ -2,7 +2,13 @@
 
 [中文说明](docs/README.zh-CN.md) · [Benchmark guide](docs/benchmark.md) · MIT
 
-Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.10 preview. Performance varies by workload and server.
+Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.11 preview. Performance varies by workload and server.
+
+## Local dashboard
+
+After installation run `flasher web` to open a Chinese-language dashboard in your browser. Use `--no-open` to print the private link only or `--port 0` to select a free port. The default listener is 127.0.0.1 on port 8765. Keep the terminal running. Ctrl+C stops the service. Do not share the link or expose the port through a proxy.
+
+Select a local folder on macOS or enter its path. Choose upload, SMB gap filling, a probe or resume by upload ID. A preview of an upload runs offline. A sync preview reads the NAS. The dashboard refreshes roughly every 750 ms. Rates use completed files or batches, so long individual files can produce gaps or spikes. Closing the tab leaves the task running. Only one dashboard job runs at a time. The latest 20 results stay in memory until shutdown. Enter SMB credentials for each task. SSH uses the system configuration.
 
 ## Install from source
 

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flasher · 传输控制台</title>
+  <link rel="stylesheet" href="/app.css" />
+  <script src="/app.js" defer></script>
+  <header>
+    <div class="wrap top">
+      <strong
+        ><svg width="32" height="32" viewBox="0 0 32 32">
+          <rect width="32" height="32" rx="9" fill="#135d49" />
+          <path d="M18 4 6 18h9l-2 10 13-16h-9z" fill="#a9f9bb" /></svg
+        >Flasher</strong
+      ><span class="sep"></span>传输控制台<span id="online">正在连接</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="layout">
+      <form id="form" class="card">
+        <h2><i data-icon="sliders"></i>新建任务</h2>
+        <nav id="modes">
+          <button type="button" data-mode="upload" class="selected">上传</button
+          ><button type="button" data-mode="sync">增量补传</button
+          ><button type="button" data-mode="probe">测速</button
+          ><button type="button" data-mode="resume">恢复</button>
+        </nav>
+        <fieldset id="config">
+          <label id="srcRow"
+            >本地文件夹
+            <div class="group">
+              <input
+                id="source"
+                placeholder="~/Documents/photos"
+                autocomplete="off"
+              /><button
+                id="folder"
+                type="button"
+                title="选择文件夹"
+                aria-label="选择文件夹"
+              >
+                <i data-icon="folder"></i>
+              </button></div
+          ></label>
+          <label id="taskRow" hidden
+            >任务 ID<input id="task" placeholder="上传任务的 32 位 ID"
+          /></label>
+          <div id="destRow">
+            <div class="row">
+              <label for="dest">目标地址</label
+              ><select id="protocol" aria-label="协议">
+                <option>SMB</option>
+                <option>SSH</option>
+              </select>
+            </div>
+            <input
+              id="dest"
+              placeholder="smb://nas/share/photos"
+              autocomplete="off"
+            />
+          </div>
+          <p id="hint"></p>
+          <div id="credentials" class="pair">
+            <label
+              >SMB 用户名<input
+                id="user"
+                placeholder="用户名"
+                autocomplete="off" /></label
+            ><label
+              >密码<input
+                id="password"
+                type="password"
+                placeholder="仅用于本次任务"
+                autocomplete="new-password"
+            /></label>
+          </div>
+          <div id="options">
+            <label id="strategyRow"
+              >传输策略<select id="strategy">
+                <option value="auto">自动选择</option>
+                <option value="rsync">rsync</option>
+                <option value="tar">tar</option>
+              </select></label
+            >
+            <label
+              >并发上限<input
+                type="number"
+                id="jobs"
+                min="1"
+                placeholder="自动调节"
+            /></label>
+            <label class="toggle"
+              ><input type="checkbox" id="sha256" />SHA-256 内容校验</label
+            >
+          </div>
+        </fieldset>
+        <div class="actions">
+          <button id="preview" type="button">预览</button
+          ><button id="start" type="submit">
+            <i data-icon="play"></i><span id="go">开始上传</span>
+          </button>
+        </div>
+        <div id="error" role="alert"></div>
+      </form>
+      <section class="right">
+        <div class="screen">
+          <div class="row">
+            <h2><i data-icon="activity"></i>实时监控</h2>
+            <span id="phase">等待任务</span
+            ><button id="stop" hidden>停止任务</button>
+          </div>
+          <div class="rate">
+            <b id="speed">0.00</b> MB/s <span id="range">最近 60 秒</span>
+          </div>
+          <div class="plot">
+            <canvas id="graph"></canvas
+            ><span id="empty">开始传输后显示实时速率</span>
+          </div>
+          <div class="axis">
+            <span>60 秒前</span><span>45 秒</span><span>30 秒</span
+            ><span>15 秒</span><span>现在</span>
+          </div>
+          <div class="stats">
+            <div>文件速率<b id="fps">—</b></div>
+            <div>在途任务<b id="workers">—</b></div>
+            <div>已用时间<b id="elapsed">00:00</b></div>
+            <div>预计剩余<b id="eta">—</b></div>
+          </div>
+        </div>
+        <div class="card progress">
+          <div class="row">
+            <h2><i data-icon="layers"></i>任务进度</h2>
+            <strong id="percent">0%</strong>
+          </div>
+          <div class="track"><div id="fill"></div></div>
+          <div class="row" id="counts">
+            <span id="bytes">0 B / 0 B</span
+            ><span id="files">0 / 0 个文件</span>
+          </div>
+          <div id="detail">暂无进行中的任务</div>
+        </div>
+      </section>
+    </div>
+    <section class="card history">
+      <div class="row">
+        <h2><i data-icon="clock"></i>最近任务</h2>
+        <small>仅保留本次服务记录</small>
+      </div>
+      <div id="records"></div>
+    </section>
+    <footer>Flasher · 本机服务 <span>关闭页面不会停止传输</span></footer>
+  </main>
+</html>

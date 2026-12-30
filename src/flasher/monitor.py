@@ -1,10 +1,18 @@
 import sys
 import time
 from collections import Counter
+from contextvars import ContextVar
 
 from rich.console import Console
 from rich.live import Live
 from rich.text import Text
+
+listener = ContextVar("listener", default=None)
+
+
+def emit(**data):
+    if callback := listener.get():
+        callback(data)
 
 
 class Monitor:
@@ -34,6 +42,19 @@ class Monitor:
         self.batches[method] += 1
 
     def refresh(self, jobs):
+        if listener.get():
+            emit(
+                phase="传输中" if self.previous + self.n < self.count else "校验中",
+                workers=jobs,
+                files=self.previous + self.n,
+                total_files=self.count,
+                used=self.size + self.base,
+                total=self.total,
+                sent=self.size,
+                written=self.n,
+                capacity=self.cap,
+                stages=dict(self.stages),
+            )
         if not self.live:
             return
         elapsed = max(0.001, time.monotonic() - self.start)

@@ -17,7 +17,7 @@ import smbclient
 from smbclient._io import SMBDirectoryIO
 from smbprotocol.file_info import FileInformationClass
 
-from .monitor import Monitor
+from .monitor import Monitor, emit
 from .scanner import scan
 from .scheduler import schedule
 from .transports import smb
@@ -164,9 +164,12 @@ async def sync(opts, quiet):
         await asyncio.to_thread(smb.plain_dir, remote.path, remote.kw)
         slots = await asyncio.to_thread(remote.negotiate, remote.session, 128)
         workers = min(jobs or 48, slots, 48)
+        emit(phase="扫描本地目录")
         entries, skipped = await asyncio.to_thread(scan, root, sha)
         smb.validate(entries)
+        emit(phase="比对远端目录")
         delta = await asyncio.to_thread(compare, remote, entries, workers, sha)
+        emit(phase="核对文件内容", matched=delta.matched)
         await asyncio.to_thread(resolve, remote, root, delta, workers)
         report = {
             "matched": delta.matched,
@@ -183,6 +186,11 @@ async def sync(opts, quiet):
         }
         status(
             f"Matched {delta.matched}, missing {report['missing_files']} files, conflicts {len(delta.conflicts)} in {report['compare_seconds']:.2f}s"
+        )
+        emit(
+            matched=delta.matched,
+            total_files=report["missing_files"],
+            total=report["missing_bytes"],
         )
         if opts["dry_run"] or not delta.missing:
             return report
@@ -205,9 +213,11 @@ async def sync(opts, quiet):
                     monitor,
                     sha=sha,
                 )
+            monitor.refresh(0)
             if (entries, skipped) != await asyncio.to_thread(scan, root, sha):
                 raise RuntimeError("Source changed during sync")
             status(f"Publishing {len(delta.frontier)} verified files and subtrees…")
+            emit(phase="发布文件", workers=0)
             await asyncio.to_thread(publish, remote, delta, ancestors, workers)
         except Exception as exc:
             raise RuntimeError(
