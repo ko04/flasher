@@ -2,7 +2,7 @@
 
 [中文说明](docs/README.zh-CN.md) · [Benchmark guide](docs/benchmark.md) · MIT
 
-Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.9 preview. Performance varies by workload and server.
+Upload a **new directory** from macOS to a trusted SMB share or SSH server. Flasher streams small files through tar, schedules larger files with rsync and adjusts concurrency using completed batches. No dedicated server daemon is required. This is a 0.10 preview. Performance varies by workload and server.
 
 ## Install from source
 
@@ -57,3 +57,17 @@ python -m build
 ```
 
 Linux CI also exercises a temporary Samba server on loopback. SSH tests run real tar, rsync and shell commands through a temporary local SSH stand-in. No live NAS is contacted.
+
+## Fill gaps in an existing SMB directory
+
+```sh
+flasher sync ./photos smb://nas/share/photos --dry-run
+flasher sync ./photos smb://nas/share/photos
+flasher sync ./photos smb://nas/share/photos --sha256 --json
+```
+
+Unlike upload, sync requires an existing directory below the share. Its dry run connects and reads metadata without writing. Parallel directory listings provide sizes and timestamps in bulk. Missing subtrees require no further network scans. Equal names, sizes and whole-second modification times are a fast match. Same-size timestamp differences trigger SHA-256 comparison. Use --sha256 to catch same-size edits within a second and verify new data by reading it back.
+
+Sync adds missing files and empty directories. It preserves destination-only entries and reports conflicts including shorter files, ambiguous names and changed contents. Review conflicts even on successful exit. A conflicting directory blocks its subtree. extra_entries counts unmatched entries directly visible in scanned directories. No destination-only subtree is explored. Use --jobs to limit concurrency.
+
+Keep both trees stable. Writes go into a temporary sibling before verification and no-replace renames. Publication is atomic per missing file or subtree. Interrupted runs may leave a .flasher-sync-* sibling. Rerun sync to skip published data. Unpublished data may be sent again. Only upload uses resume task IDs.
